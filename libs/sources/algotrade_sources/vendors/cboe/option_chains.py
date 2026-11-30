@@ -14,8 +14,7 @@ Notes for point-in-time correctness:
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
@@ -23,14 +22,17 @@ import pandas as pd
 from algotrade.core.model.instruments import AssetClass, instrument_id
 from algotrade.core.model.options import is_standard_root, parse_osi
 from algotrade_sources.framework.access import classify
-from algotrade_sources.framework.base import FetchRequest, Normalized, Verdict
+from algotrade_sources.framework.base import (
+    FetchRequest,
+    Normalized,
+    ParsedChain,
+    Verdict,
+)
 from algotrade_sources.framework.http import Http, HttpError
 
 SOURCE = "cboe_delayed"
 DATASET = "option_chain"
 URL = "https://cdn-api.cboe.com/api/global/delayed_quotes/options/{symbol}.json"
-UNDERLYINGS_TABLE = "chains/underlying_quotes"
-OPTIONS_TABLE = "chains/option_quotes"
 _QUOTE_FIELDS = (
     "bid",
     "ask",
@@ -46,15 +48,6 @@ _QUOTE_FIELDS = (
     "rho",
     "theo",
 )
-
-
-@dataclass(frozen=True)
-class ParsedChain:
-    session_date: date
-    snapshot_ts: datetime
-    underlying: pd.DataFrame  # one row, chains/underlying_quotes columns (minus common)
-    options: pd.DataFrame  # chains/option_quotes columns (minus common)
-    nonstandard_series: int
 
 
 def missing_chain(exc: HttpError) -> bool:
@@ -93,11 +86,7 @@ class CboeOptionsSource:
         parsed = parse_chain(request.key, request.instrument_id, payload)
         if parsed is None:
             return None
-        return Normalized(
-            session_date=parsed.session_date,
-            tables={UNDERLYINGS_TABLE: parsed.underlying, OPTIONS_TABLE: parsed.options},
-            notes={"nonstandard_series": parsed.nonstandard_series},
-        )
+        return parsed.normalized()
 
 
 def _float(value: Any) -> float | None:

@@ -17,7 +17,7 @@ fan-out, raw storage, stamping the point-in-time columns, staging, publishing an
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
@@ -50,6 +50,28 @@ class Normalized:
     # Intermediate frames a job composes into storage tables (e.g. listings + option
     # underlyings + index members -> instruments/reference). Not stored as-is.
     parsed: Mapping[str, pd.DataFrame] = field(default_factory=dict)
+
+
+UNDERLYINGS_TABLE = "chains/underlying_quotes"
+OPTIONS_TABLE = "chains/option_quotes"
+
+
+@dataclass(frozen=True)
+class ParsedChain:
+    """One option chain in the shape every chain source normalises to (Cboe, Schwab)."""
+
+    session_date: date
+    snapshot_ts: datetime
+    underlying: pd.DataFrame  # one row, chains/underlying_quotes columns (minus common)
+    options: pd.DataFrame  # chains/option_quotes columns (minus common)
+    nonstandard_series: int
+
+    def normalized(self) -> Normalized:
+        return Normalized(
+            session_date=self.session_date,
+            tables={UNDERLYINGS_TABLE: self.underlying, OPTIONS_TABLE: self.options},
+            notes={"nonstandard_series": self.nonstandard_series},
+        )
 
 
 @runtime_checkable

@@ -9,11 +9,14 @@ from datetime import date
 
 import pytest
 
-from algotrade_sources.framework.base import FetchRequest, SourceDeniedError
-from algotrade_sources.framework.http import HttpError, RetryPolicy
-from algotrade_sources.vendors.schwab.option_chains import (
+from algotrade_sources.framework.base import (
     OPTIONS_TABLE,
     UNDERLYINGS_TABLE,
+    FetchRequest,
+    SourceDeniedError,
+)
+from algotrade_sources.framework.http import HttpError, RetryPolicy
+from algotrade_sources.vendors.schwab.option_chains import (
     SchwabOptionsSource,
     parse_chain,
     rejected,

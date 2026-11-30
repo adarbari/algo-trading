@@ -1,14 +1,17 @@
 """Source failover (responsibility ``source-failover``, ADR 0090): one ``Source`` that serves
 a pass from ONE of several account-based members, in the configured order.
 
-At the start of a run (the first fetch) each member gets one un-retried probe; the first one the
-vendor ALLOWS becomes active. The active member serves every request: ``name`` is its name, so
-the raw path (``IngestRun.fetch``) and the ``source`` column (``IngestRun.stage``) always name
-the member that really answered, and one pass never mixes members. A member that is blocked
-mid-pass (its circuit breaker opened, or it raised ``SourceDeniedError``) is recorded in
-``tripped``; the task finishes the pass, calls ``advance()`` and runs that pass's failures on the
-next allowed member. Each member keeps its own limiter key, breaker and raw path (the registry
-builds them), so a block of one never slows or opens another.
+At the start of a run (the first fetch) each member gets one un-retried probe; only a member the
+vendor DENIES is excluded. The first ALLOWED becomes active; when none is, the first member that
+is merely limited or unclassifiable (a 429, a 5xx, a timeout, a non-JSON reply) serves, so one
+503 on the probe never stops a pass that would have worked. The active member serves every
+request: ``name`` is its name, so the raw path (``IngestRun.fetch``) and the ``source`` column
+(``IngestRun.stage``) always name the member that really answered, and one pass never mixes
+members. A member blocked mid-pass (its circuit breaker opened, or it raised
+``SourceDeniedError``) is recorded in ``tripped`` and gets no further request; the task finishes
+the pass, calls ``advance()`` and runs that pass's failures on the next candidate. Each member
+keeps its own limiter key, breaker and raw path (the registry builds them), so a block of one
+never slows or opens another.
 """
 
 import threading
@@ -28,7 +31,7 @@ from algotrade_sources.framework.base import (
 
 
 class NoMemberError(RuntimeError):
-    """Every member is denied, limited or unreachable at the start of the run: fail it, loudly."""
+    """Every member is DENIED at the start of the run: fail it, loudly."""
 
 
 class FailoverSource:
@@ -42,7 +45,7 @@ class FailoverSource:
         self._members = tuple(members)
         self.dataset = self._members[0].dataset
         self.name = self._members[0].name  # the ACTIVE member's name (the first before a run)
-        self._allowed: list[int] | None = None  # indexes of the members probed ALLOWED
+        self._allowed: list[int] | None = None  # the members not DENIED, in order
         self._active = 0
         self._tripped: str | None = None
         self._lock = threading.Lock()
@@ -59,19 +62,24 @@ class FailoverSource:
         with self._lock:
             if self._allowed is not None:
                 return
-            allowed = []
+            candidates: list[int] = []
+            first: int | None = None
             for index, member in enumerate(self._members):
                 verdict = _probe(member)
-                if verdict.access is Access.ALLOWED:
-                    allowed.append(index)
-                else:
+                if verdict.access is Access.DENIED:
+                    self.reasons.append(f"{member.name}: DENIED at start ({verdict.note})")
+                    continue
+                if verdict.access is not Access.ALLOWED:
                     self.reasons.append(
                         f"{member.name}: {verdict.access} at start ({verdict.note})"
                     )
-            if not allowed:
+                elif first is None:
+                    first = len(candidates)
+                candidates.append(index)
+            if not candidates:
                 raise NoMemberError("no chain source is available: " + "; ".join(self.reasons))
-            self._allowed = allowed
-            self._switch(allowed[0])
+            self._allowed = candidates
+            self._switch(candidates[first or 0])
 
     def advance(self, reason: str | None = None) -> bool:
         """Switch to the next allowed member, for the NEXT pass (never mid-pass). ``False``: none
@@ -91,6 +99,8 @@ class FailoverSource:
     def fetch(self, request: FetchRequest) -> bytes | None:
         self.start()
         member = self._members[self._active]
+        if self._tripped:  # blocked earlier in this pass: no further request reaches the vendor
+            raise SourceDeniedError(self._tripped)
         try:
             return member.fetch(request)
         except SourceDeniedError as exc:
@@ -129,5 +139,5 @@ def _probe(member: ProbeSource) -> Verdict:
         return member.probe(endpoint)
     except SourceDeniedError as exc:
         return Verdict(Access.DENIED, 0, 0, f"denied: {exc}")
-    except (UnclassifiedError, OSError) as exc:
+    except (UnclassifiedError, OSError, ValueError) as exc:  # ValueError: a non-JSON reply
         return Verdict(Access.LIMITED, 0, 0, f"no verdict: {type(exc).__name__}")

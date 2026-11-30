@@ -58,10 +58,24 @@ Considered, with the reason each was kept or dropped:
   near-expiry token, the Massive member, a recorded Schwab payload (the committed fixture follows
   the documented schema).
 
+## Follow-ups (not fixed here)
+- The session date after midnight: Schwab's New York date is taken from the underlying's last
+  trade, which an after-midnight quote could move to the next day.
+- `chains/status` is stamped with the LAST member's name (`source.name` at publish), though rows
+  carry the member that answered each; `served_by` in the run stats is the full record.
+- The underlying `close` is null (Schwab's `close` is the previous close, stored as
+  `prev_close`) until a recorded payload settles it.
+- Probe policy: only a DENIED member is excluded; a limited or unclassifiable probe leaves it a
+  candidate (the first ALLOWED serves, else the first such member).
+
 ## Owner decisions (open)
-1. **Licence of Schwab-derived chain features**: recommended `licence = "personal"` until Schwab's
-   market-data terms are confirmed (ADR 0028); today's chain outcomes label the price source
-   `cboe` / licence `open`, which Schwab rows must not inherit unexamined.
+1. **Licence of Schwab-derived rows and features**: an owner decision; recommended
+   `licence = "personal"` and owner-only until Schwab's market-data terms are confirmed
+   (ADR 0028). Today `option_outcomes.py` (`PRICE_SOURCE`) and `data/outcomes/chain.py` (`CBOE`)
+   label every chain row `cboe` / licence `open`; a Schwab row must not inherit that. The
+   fitness test `tests/architecture/ingestion/test_chain_source_labelling.py` fails while
+   `schwab` is in the enabled `[chains] order` until both read the stored `source` column (the
+   labelling itself is not built).
 2. **Buying Massive options** as fallback 1 (and confirming its tier has bid / ask).
 3. **The weekly re-consent burden**, and confirming Schwab's real request limit (120 a minute is
    third-party-reported).

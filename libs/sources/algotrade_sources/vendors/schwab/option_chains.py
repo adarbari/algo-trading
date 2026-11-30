@@ -22,8 +22,7 @@ import json
 import math
 import urllib.parse
 from collections.abc import Mapping
-from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
@@ -32,7 +31,12 @@ from algotrade.core.model.instruments import AssetClass, instrument_id
 from algotrade.core.model.options import is_standard_root, parse_osi
 from algotrade.core.time.calendar import exchange_date
 from algotrade_sources.framework.access import classify
-from algotrade_sources.framework.base import FetchRequest, Normalized, Verdict
+from algotrade_sources.framework.base import (
+    FetchRequest,
+    Normalized,
+    ParsedChain,
+    Verdict,
+)
 from algotrade_sources.framework.http import Http, HttpError
 
 SOURCE = "schwab_chains"
@@ -42,8 +46,6 @@ URL = (
     "&contractType=ALL&range=ALL&strategy=SINGLE&includeUnderlyingQuote=true"
 )
 PROBE_SYMBOL = "SPY"
-UNDERLYINGS_TABLE = "chains/underlying_quotes"
-OPTIONS_TABLE = "chains/option_quotes"
 MISSING = -999.0  # Schwab's "not computable" sentinel for a Greek
 _PLAIN = ("bid", "ask", "delta", "gamma", "vega", "theta", "rho")
 _MAPPED = {
@@ -54,15 +56,6 @@ _MAPPED = {
     "totalVolume": "volume",
     "last": "last",
 }
-
-
-@dataclass(frozen=True)
-class ParsedChain:
-    session_date: date
-    snapshot_ts: datetime
-    underlying: pd.DataFrame  # one row, chains/underlying_quotes columns (minus common)
-    options: pd.DataFrame  # chains/option_quotes columns (minus common)
-    nonstandard_series: int
 
 
 def rejected(exc: HttpError) -> bool:
@@ -100,11 +93,7 @@ class SchwabOptionsSource:
         parsed = parse_chain(request.key, request.instrument_id, payload)
         if parsed is None:
             return None
-        return Normalized(
-            session_date=parsed.session_date,
-            tables={UNDERLYINGS_TABLE: parsed.underlying, OPTIONS_TABLE: parsed.options},
-            notes={"nonstandard_series": parsed.nonstandard_series},
-        )
+        return parsed.normalized()
 
 
 def _float(value: Any) -> float | None:
