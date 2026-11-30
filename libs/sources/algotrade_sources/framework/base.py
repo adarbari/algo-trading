@@ -143,6 +143,22 @@ class TransientFetchError(RuntimeError):
     NOT "no data". Retrying later may succeed; a task never records it as an empty answer."""
 
 
+class CircuitOpenError(RuntimeError):
+    """The vendor failed too many requests in a row this run; remaining items fail fast
+    (raised by ``http.CircuitBreaker``; here so a task-facing module can name it)."""
+
+
+class UnclassifiedError(RuntimeError):
+    """An answer that is neither a success nor a refusal the vendor documents (an outage, a bad
+    request): the endpoint's access is unknown, not denied (raised by ``access.classify``)."""
+
+
+class SourceDeniedError(RuntimeError):
+    """The vendor refused this account or token (401 / 403, a rejected refresh token): NOT "no
+    data" and not worth retrying. A source raises it, never returns ``None`` (fail closed: a
+    ``None`` would be stored as ``NO_CHAIN``); a ``FailoverSource`` moves to the next member."""
+
+
 @runtime_checkable
 class SessionSource(Source, Protocol):
     """A source over a stateful session (a socket to a local gateway), not HTTP requests.

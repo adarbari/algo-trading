@@ -30,7 +30,8 @@ from typing import Any, Protocol
 from algotrade.config import env as env_names
 from algotrade.core.model.errors import ConfigurationError
 from algotrade_sources.fixtures.source import golden_source
-from algotrade_sources.framework.base import FixtureSource, Source
+from algotrade_sources.framework.base import FixtureSource, ProbeSource, Source
+from algotrade_sources.framework.failover import FailoverSource
 from algotrade_sources.framework.http import (
     BROWSER_USER_AGENT,
     CircuitBreaker,
@@ -78,6 +79,9 @@ from algotrade_sources.vendors.nasdaq.earnings import NasdaqEarningsSource
 from algotrade_sources.vendors.nasdaq.symbol_directory import NasdaqTraderSource
 from algotrade_sources.vendors.proshares.etf_holdings import ProsharesHoldings
 from algotrade_sources.vendors.published.csv_series import PublishedSeries
+from algotrade_sources.vendors.schwab.auth import schwab_transport
+from algotrade_sources.vendors.schwab.option_chains import SchwabOptionsSource
+from algotrade_sources.vendors.schwab.option_chains import rejected as schwab_rejected
 from algotrade_sources.vendors.sec.company_facts import SecCompanyFacts
 from algotrade_sources.vendors.sec.daily_index import SecDailyIndex, missing_index
 from algotrade_sources.vendors.sec.edgar import SecSubmissions, SecTickerMap, user_agent
@@ -173,6 +177,9 @@ class RegistrySettings(Protocol):
     def ibkr(self) -> IbkrOptions: ...
 
     @property
+    def chain_order(self) -> tuple[str, ...]: ...
+
+    @property
     def http_backoff_factor(self) -> float: ...
 
     @property
@@ -243,6 +250,7 @@ class SourceSpec:
     # transport from the headers in place of ``urllib_transport``.
     transport: Callable[..., Transport] | None = None
     transport_options: Callable[[RegistrySettings], dict[str, Any]] = _no_options  # its kwargs
+    more_env_vars: tuple[str, ...] = ()  # further variables that must all be set (Schwab's three)
 
 
 def _bearer(key: str | None) -> dict[str, str]:
@@ -287,6 +295,18 @@ SOURCES: dict[str, SourceSpec] = {
     s.name: s
     for s in (
         SourceSpec("cboe", "cboe", "cboe", CboeOptionsSource, not_found=missing_chain),
+        SourceSpec(
+            "schwab",
+            "schwab",
+            "schwab",
+            SchwabOptionsSource,
+            0.55,
+            env_names.SCHWAB_APP_KEY,
+            "set the three ALGOTRADE_SCHWAB_* variables (your developer app and refresh token)",
+            rejected=schwab_rejected,
+            transport=schwab_transport,
+            more_env_vars=(env_names.SCHWAB_APP_SECRET, env_names.SCHWAB_REFRESH_TOKEN),
+        ),
         SourceSpec("cboe_vx", "cboe_vx", "cboe_vx", CboeVxFutures, not_found=missing_chain),
         SourceSpec("nasdaq_trader", "nasdaq_trader", "nasdaqtrader", NasdaqTraderSource),
         SourceSpec("spy_holdings", "ssga", "ssga", SpyHoldingsSource, 1.0),
@@ -544,6 +564,12 @@ SESSION_SOURCES: dict[str, SessionSpec] = {
 
 
 # Fixture sources by name: directory (None: the default) -> source.
+# Failover groups (ADR 0090): a name a task asks for that is served by ONE of several sources, in
+# the order ``sources.toml`` gives (``[chains] order``). Built over the members available.
+FAILOVERS: dict[str, Callable[[RegistrySettings], tuple[str, ...]]] = {
+    "chains": lambda settings: tuple(settings.chain_order)
+}
+
 FIXTURES: dict[str, Callable[[Path | None], FixtureSource]] = {"synthetic": golden_source}
 
 
@@ -572,7 +598,7 @@ def unavailable(spec: SourceSpec | SessionSpec, settings: RegistrySettings, env:
     switch = None if isinstance(spec, SessionSpec) else spec.switch
     if switch and not settings.vendor(spec.section).switches.get(switch, True):
         return f"[{spec.section}] {switch} is false in sources.toml"
-    names = spec.env_vars if isinstance(spec, SessionSpec) else (spec.env_var,)
+    names = spec.env_vars if isinstance(spec, SessionSpec) else (spec.env_var, *spec.more_env_vars)
     for name in names:
         if name is not None and env(name) is None:
             return f"{name} is not set: {spec.env_hint}"
@@ -633,7 +659,9 @@ def build_sources(
     unknown = sorted(set(stepped) - STEPPED_SOURCES)
     if unknown:
         raise KeyError(f"not steppable: {unknown} (steppable: {sorted(STEPPED_SOURCES)})")
-    wanted = list(dict.fromkeys([*SOURCES, *SESSION_SOURCES] if names is None else names))
+    asked = list(dict.fromkeys([*SOURCES, *SESSION_SOURCES] if names is None else names))
+    groups = {n: _members(n, settings) for n in asked if n in FAILOVERS}
+    wanted = list(dict.fromkeys(m for n in asked for m in groups.get(n, (n,))))
     directory = limits_dir or Path(settings.limits_dir)
     breakers: dict[str, CircuitBreaker] = {}
     built = Built()
@@ -682,28 +710,59 @@ def build_sources(
             limiter(key, pacing(spec, settings))
         if key not in breakers:
             breakers[key] = CircuitBreaker(key, settings.http_breaker_failures)
-        secret = env(spec.env_var) if spec.env_var else None
-        headers = spec.headers(secret)
-        transport = (
-            spec.transport(headers, **spec.transport_options(settings))
-            if spec.transport
-            else urllib_transport(headers=headers)
-        )
-        if spec.query_param and secret:
-            transport = with_query_param(transport, spec.query_param, secret)
-        http = Http(
-            transport,
-            RetryPolicy(
-                tries=spec.tries,
-                max_total_s=settings.http_max_retry_s,
-                not_found=spec.not_found,
-                rejected=spec.rejected,
-            ),
-            limiters[slot],
-            breakers[key],
-        )
+        http = _http(spec, settings, env, limiters[slot], breakers[key])
         built.sources[name] = spec.build(http, **spec.options(settings))
+    for group, members in groups.items():
+        _failover(built, group, members, asked)
     return built
+
+
+def _http(
+    spec: SourceSpec, settings: RegistrySettings, env: Env, pacer: Limiter, breaker: CircuitBreaker
+) -> Http:
+    """The ``Http`` client of ``spec``'s source: its transport (credentials in headers, a query
+    parameter or the vendor's own auth), retry policy, the key's limiter and breaker."""
+    secret = env(spec.env_var) if spec.env_var else None
+    headers = spec.headers(secret)
+    extra = {"secrets": env} if spec.more_env_vars else {}  # the credential lookup
+    transport = (
+        spec.transport(headers, **spec.transport_options(settings), **extra)
+        if spec.transport
+        else urllib_transport(headers=headers)
+    )
+    if spec.query_param and secret:
+        transport = with_query_param(transport, spec.query_param, secret)
+    policy = RetryPolicy(
+        tries=spec.tries,
+        max_total_s=settings.http_max_retry_s,
+        not_found=spec.not_found,
+        rejected=spec.rejected,
+    )
+    return Http(transport, policy, pacer, breaker)
+
+
+def _members(group: str, settings: RegistrySettings) -> tuple[str, ...]:
+    """The sources of failover ``group`` in the configured order (unknown names are errors)."""
+    order = FAILOVERS[group](settings)
+    unknown = [m for m in order if m not in SOURCES]
+    if unknown or not order:
+        raise ConfigurationError(f"sources.toml [{group}] order: unknown source(s) {unknown}")
+    return order
+
+
+def _failover(built: Built, group: str, members: tuple[str, ...], asked: list[str]) -> None:
+    """Replace the members built for ``group`` by one ``FailoverSource`` over those available;
+    a member left out says why in ``skipped`` (the group's reason lists them all)."""
+    live = [src for m in members if isinstance(src := built.sources.get(m), ProbeSource)]
+    reasons = [f"{m}: {built.skipped[m]}" for m in members if m in built.skipped]
+    for member in members:
+        if member not in asked:
+            built.sources.pop(member, None)
+            built.skipped.pop(member, None)
+    if live:
+        built.sources[group] = FailoverSource(live)
+    else:
+        built.skipped[group] = "; ".join(reasons)
 
 
 def raw_source(spec: SourceSpec) -> str:

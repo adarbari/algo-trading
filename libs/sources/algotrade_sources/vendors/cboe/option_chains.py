@@ -13,6 +13,7 @@ Notes for point-in-time correctness:
 """
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
@@ -21,7 +22,8 @@ import pandas as pd
 
 from algotrade.core.model.instruments import AssetClass, instrument_id
 from algotrade.core.model.options import is_standard_root, parse_osi
-from algotrade_sources.framework.base import FetchRequest, Normalized
+from algotrade_sources.framework.access import classify
+from algotrade_sources.framework.base import FetchRequest, Normalized, Verdict
 from algotrade_sources.framework.http import Http, HttpError
 
 SOURCE = "cboe_delayed"
@@ -64,13 +66,19 @@ def missing_chain(exc: HttpError) -> bool:
 
 
 class CboeOptionsSource:
-    """Implements ``sources.base.Source``. Request key = Cboe symbol (``_SPX`` for indexes)."""
+    """Implements ``sources.base.Source`` and ``ProbeSource`` (the failover's start-of-run probe).
+    Request key = Cboe symbol (``_SPX`` for indexes)."""
 
     name = SOURCE
     dataset = DATASET
 
     def __init__(self, http: Http) -> None:
         self._http = http
+        self.endpoints: Mapping[str, str] = {"chain": URL.format(symbol="SPY")}
+
+    def probe(self, endpoint: str) -> Verdict:
+        """ONE un-retried request for SPY's chain, classified (``framework/access.py``)."""
+        return classify(self._http.answer(self.endpoints[endpoint]))
 
     def fetch(self, request: FetchRequest) -> bytes | None:
         return self._http.get(URL.format(symbol=request.key))

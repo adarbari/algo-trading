@@ -1,0 +1,124 @@
+"""``FailoverSource``: one active member per pass, probed at the start, switching on request."""
+
+from collections.abc import Mapping
+
+import pytest
+
+from algotrade_sources.framework.base import (
+    Access,
+    CircuitOpenError,
+    FetchRequest,
+    Normalized,
+    SourceDeniedError,
+    Verdict,
+)
+from algotrade_sources.framework.failover import FailoverSource, NoMemberError
+
+
+class Member:
+    dataset = "option_chain"
+
+    def __init__(self, name: str, access: Access = Access.ALLOWED, error: Exception | None = None):
+        self.name, self.access, self.error = name, access, error
+        self.endpoints: Mapping[str, str] = {"chain": f"https://{name}/SPY"}
+        self.probes = 0
+        self.fetched: list[str] = []
+        self.cooled: list[float] = []
+
+    def probe(self, endpoint: str) -> Verdict:
+        self.probes += 1
+        return Verdict(self.access, 200, 1, "fixed")
+
+    def fetch(self, request: FetchRequest) -> bytes | None:
+        if self.error is not None:
+            raise self.error
+        self.fetched.append(request.key)
+        return self.name.encode()
+
+    def normalize(self, request: FetchRequest, payload: bytes) -> Normalized | None:
+        return Normalized(None, {}, {self.name: 1})
+
+    def cool_down(self, seconds: float) -> None:
+        self.cooled.append(seconds)
+
+
+REQUEST = FetchRequest("AAPL")
+
+
+def test_probes_each_member_once_and_serves_from_the_first_allowed() -> None:
+    first, second = Member("schwab", Access.DENIED), Member("cboe")
+    source = FailoverSource([first, second])
+    assert source.fetch(REQUEST) == b"cboe" and source.fetch(REQUEST) == b"cboe"
+    assert (first.probes, second.probes) == (1, 1)
+    assert source.name == "cboe" and source.served == ["cboe"]
+    assert source.reasons == ["schwab: DENIED at start (fixed)"]
+
+
+def test_the_first_allowed_member_serves_and_the_rest_wait() -> None:
+    first, second = Member("schwab"), Member("cboe")
+    source = FailoverSource([first, second])
+    assert source.fetch(REQUEST) == b"schwab" and source.name == "schwab"
+    assert second.fetched == []
+
+
+def test_no_allowed_member_fails_loudly() -> None:
+    source = FailoverSource([Member("schwab", Access.DENIED), Member("cboe", Access.LIMITED)])
+    with pytest.raises(NoMemberError, match="schwab: DENIED"):
+        source.start()
+
+
+def test_a_denied_or_open_circuit_trips_but_never_switches_mid_pass() -> None:
+    schwab = Member("schwab", error=SourceDeniedError("Schwab answered HTTP 403"))
+    source = FailoverSource([schwab, Member("cboe")])
+    with pytest.raises(SourceDeniedError):
+        source.fetch(REQUEST)
+    assert source.tripped and "schwab denied" in source.tripped
+    assert source.name == "schwab"  # still the same member: switching is for the next pass
+
+    cboe = Member("cboe", error=CircuitOpenError("cboe: circuit open"))
+    only = FailoverSource([cboe])
+    with pytest.raises(CircuitOpenError):
+        only.fetch(REQUEST)
+    assert only.tripped is not None
+
+
+def test_advance_moves_to_the_next_allowed_member_and_records_why() -> None:
+    schwab = Member("schwab", error=SourceDeniedError("403"))
+    source = FailoverSource([schwab, Member("massive", Access.DENIED), Member("cboe")])
+    with pytest.raises(SourceDeniedError):
+        source.fetch(REQUEST)
+    assert source.advance() is True and source.tripped is None
+    assert source.name == "cboe" and source.fetch(REQUEST) == b"cboe"
+    assert source.served == ["schwab", "cboe"]
+    assert source.notes()["served_by"] == ["schwab", "cboe"]
+    assert any("schwab -> cboe" in r for r in source.reasons)
+    assert source.advance("again") is False  # none left
+    assert source.reasons[-1].endswith("no member left")
+
+
+def test_normalize_and_cool_down_follow_the_active_member() -> None:
+    first, second = Member("schwab", Access.DENIED), Member("cboe")
+    source = FailoverSource([first, second])
+    source.fetch(REQUEST)
+    assert source.normalize(REQUEST, b"x") == Normalized(None, {}, {"cboe": 1})
+    source.cool_down(30.0)
+    assert second.cooled == [30.0] and first.cooled == []
+
+
+def test_an_unclassifiable_probe_is_not_allowed() -> None:
+    class Flaky(Member):
+        def probe(self, endpoint: str) -> Verdict:
+            raise ConnectionError("no network")
+
+    source = FailoverSource([Flaky("schwab"), Member("cboe")])
+    assert source.fetch(REQUEST) == b"cboe"
+    assert "schwab: LIMITED" in source.reasons[0]
+
+
+def test_members_must_serve_one_dataset() -> None:
+    other = Member("x")
+    other.dataset = "bars"
+    with pytest.raises(ValueError, match="one dataset"):
+        FailoverSource([Member("a"), other])
+    with pytest.raises(ValueError, match="at least one"):
+        FailoverSource([])
