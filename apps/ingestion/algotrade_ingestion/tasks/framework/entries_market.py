@@ -216,15 +216,15 @@ def run_chains(ctx: TaskContext, p: Params) -> RunRecord:
     session = session_of(p)
     symbols = [s for s in str(p.get("symbols") or "").split(",") if s.strip()]
     underlyings = option_chains.select_underlyings(ctx.reader, session, symbols)
-    workers = int(p.get("workers") or ctx.settings.cboe_workers)
+    workers = int(p.get("workers") or ctx.settings.chain_workers)
     return option_chains.ingest_option_chains(
         ctx,
-        ctx.sources["cboe"],
+        ctx.sources["chains"],
         underlyings,
         session,
         option_chains.ChainJobConfig(
             workers,
-            priority_symbols=ctx.settings.cboe_priority_symbols,
+            priority_symbols=ctx.settings.chain_priority_symbols,
             probe=bool(p.get("probe")),  # the nightly, while the step may still WAIT
             probe_max_stale_share=2 * ctx.settings.max_chain_stale_share,
         ),
