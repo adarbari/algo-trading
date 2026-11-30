@@ -634,7 +634,9 @@ def run_session(
         if held_behind is not None and status is Status.FAILED:
             # only held back (the older session is the one failing), not failing itself
             own = [r for r in done.values() if not (r.reason or "").startswith(HELD_PREFIX)]
-            status = Status.WAITING if overall(own) is Status.SUCCEEDED else Status.FAILED
+            # a source not published yet (WAITING, ADR 0043) is no failure of the pass either
+            settled = overall(own) in (Status.SUCCEEDED, Status.WAITING)
+            status = Status.WAITING if settled else Status.FAILED
         failed = [
             f"{n}: {r.error or r.reason or r.status.value}"
             for n, r in done.items()
@@ -676,8 +678,9 @@ def run_nightly(
     waive: Mapping[str, str] | None = None,
     signal_step: ScreenStep | None = None,
 ) -> dict[str, Any]:
-    """The planned sessions, oldest first, stopping at the first that FAILS (the later ones
-    are ``held``, but the latest still takes its snapshot steps, ADR 0086); then ``FINALLY``.
+    """The latest closed session's snapshot steps (when older sessions are pending, ADR 0086),
+    then the planned sessions, oldest first, stopping at the first that FAILS (the later ones
+    are ``held``); then ``FINALLY``.
     -> the run summary (status, per-session steps with
     status and duration, start / finish, catch-up, warnings)."""
     settings = settings or NightlySettings()
@@ -685,6 +688,32 @@ def run_nightly(
     runs: list[dict[str, Any]] = []
     held: list[date] = []
     snapshots: list[dict[str, Any]] = []
+    # The latest closed session's snapshot steps come FIRST (ADR 0086 amendment 2026-11-29): the
+    # source serves only its current snapshot, so a long, hung or killed backlog run must not
+    # delay the one fetch no later run can make. Only when the backlog does not start at the
+    # latest session (a latest-only plan runs it whole below) and it is a catch-up (``last_done``
+    # set: an explicit ``--date`` run is one session and takes no other); the pass writes just
+    # that session's own partition, and its steps are reused when the session's own turn comes.
+    if (
+        plan.last_done is not None
+        and plan.until is not None
+        and plan.sessions
+        and plan.until != plan.sessions[0]
+    ):
+        snapshots.append(
+            run_session(
+                ctx,
+                plan.until,
+                True,
+                screens,
+                workers,
+                resume,
+                waive,
+                settings,
+                signal_step,
+                held_behind=plan.sessions[0],
+            )
+        )
     for session in plan.sessions:
         if runs and runs[-1]["status"] != Status.SUCCEEDED:  # failed or waiting
             held.append(session)
@@ -703,30 +732,6 @@ def run_nightly(
             )
         )
     ran = [date.fromisoformat(r["session"]) for r in runs]
-    # The latest closed session was not run (held behind a failed one, or past the catch-up
-    # cap): the source serves only its current snapshot, so take it now (ADR 0086).
-    unrun = [*held, *plan.waiting]
-    last_run = runs[-1] if runs else None
-    failed_or_first = (
-        date.fromisoformat(last_run["session"])
-        if last_run and last_run["status"] != Status.SUCCEEDED
-        else (unrun[0] if unrun else None)
-    )
-    if runs and plan.until is not None and plan.until not in ran and unrun:
-        snapshots.append(
-            run_session(
-                ctx,
-                plan.until,
-                True,
-                screens,
-                workers,
-                resume,
-                waive,
-                settings,
-                signal_step,
-                held_behind=failed_or_first,
-            )
-        )
     reference = ran[-1] if ran else plan.last_done
     final: dict[str, StepResult] = {}
     if reference is not None:
