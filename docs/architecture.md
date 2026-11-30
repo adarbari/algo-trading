@@ -273,7 +273,7 @@ weekly reference workflow) and `post_session/` (the post-session workflow, below
   longer the latest FAILS as expired until the owner waives it: `algotrade-ingest nightly --date D --waive
   chains --reason "..."` (the waiver, its user, time and reason are stored in the run record and
   kept on later attempts). Behind a FAILED or WAITING older session the latest closed session
-  still runs its snapshot steps (`latest_only = SNAPSHOT`) in a snapshot-only pass, its
+  still runs its snapshot steps (`latest_only = SNAPSHOT`) in a snapshot-only pass, first in the run (amendment 2026-11-29), its
   other steps held `NOT_RUN`; they are reused once the older session clears (ADR 0086).
 - **Quiet when up to date** (`cli/main.py`): the scheduled form (no `--date`, no `--force`)
   first reads the `nightly` run records, before taking the lock; when every session up to the

@@ -45,3 +45,22 @@ A bug in a computing step cost data that no later run can fetch.
   record is FAILED); its public kind is unchanged.
 - Code: `run_nightly` / `run_session(held_behind=...)` in `workflows/nightly/nightly.py`; tests
   in `tests/apps/ingestion/workflows/nightly/test_nightly_snapshots.py`.
+
+## Amendment 2026-11-29: the pass comes first, not after the backlog
+Owner decision after the 2026-11-19 to 11-27 incident (the Cboe feed answered 403; every older
+session was retried, and a long backlog run holds the one fetch the source never serves again).
+Decision 1 said the pass runs "after the older session stops"; it now runs **first**: in a
+catch-up run (`Plan.last_done` set) whose pending sessions do not start at the latest closed
+session, the snapshot-only pass of that session runs before any older session is worked, and
+the sessions then run oldest first as before. A slow, hung, crashed or killed backlog run can no
+longer delay or lose the snapshot. Nothing else changes: only the session's own partition is
+written, every derived step stays held, the older session's turn reuses the pass's steps
+(decision 3), and a retry re-enters the pass with its steps carried (no refetch, one more
+`WAITING` record per run). An explicit `--date` run (no `last_done`) is one session and takes no
+other. This does not help when the source itself refuses the fetch (the 403): a step that fails
+in the pass is retried in the session's own turn and expires as before.
+Consequences of the amendment: the pass runs before the source has necessarily published, so
+its record is `WAITING` (never `FAILED`) when its own steps only wait, and the notice names a
+pass only when its session did not later succeed in the same run. A snapshot step that failed
+or waits in the pass is not done, so the session's own turn runs it again: a source that hangs
+or refuses (paced at about 75 minutes for Cboe) can double that step's time in one run.
