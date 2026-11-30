@@ -93,7 +93,6 @@ def test_advance_moves_to_the_next_allowed_member_and_records_why() -> None:
     assert source.notes()["served_by"] == ["schwab", "cboe"]
     assert any("schwab -> cboe" in r for r in source.reasons)
     assert source.advance("again") is False  # none left
-    assert source.reasons[-1].endswith("no member left")
 
 
 def test_normalize_and_cool_down_follow_the_active_member() -> None:
@@ -160,3 +159,15 @@ def test_after_one_denial_the_member_gets_no_further_requests() -> None:
             source.fetch(REQUEST)
     assert schwab.fetched == []
     assert source.advance() is True and source.fetch(REQUEST) == b"cboe"
+
+
+def test_with_no_member_left_the_denied_member_still_gets_no_request() -> None:
+    only = Member("schwab", error=SourceDeniedError("403"))
+    source = FailoverSource([only])
+    with pytest.raises(SourceDeniedError):
+        source.fetch(REQUEST)
+    only.error = None
+    assert source.advance() is False and source.tripped is not None
+    with pytest.raises(SourceDeniedError):
+        source.fetch(REQUEST)  # the final retry pass
+    assert only.fetched == []

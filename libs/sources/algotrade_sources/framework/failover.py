@@ -82,16 +82,15 @@ class FailoverSource:
             self._switch(candidates[first or 0])
 
     def advance(self, reason: str | None = None) -> bool:
-        """Switch to the next allowed member, for the NEXT pass (never mid-pass). ``False``: none
-        is left. Clears ``tripped`` either way."""
+        """Switch to the next candidate, for the NEXT pass (never mid-pass). ``False``: none is
+        left, and ``tripped`` stays set so the blocked member still gets no request."""
         self.start()
         with self._lock:
             why = reason or self._tripped or "blocked"
-            self._tripped = None
             later = [i for i in self._allowed or () if i > self._active]
             if not later:
-                self.reasons.append(f"{self.name}: {why}; no member left")
                 return False
+            self._tripped = None
             self.reasons.append(f"{self.name} -> {self._members[later[0]].name}: {why}")
             self._switch(later[0])
             return True
@@ -133,7 +132,7 @@ class FailoverSource:
 
 
 def _probe(member: ProbeSource) -> Verdict:
-    """One un-retried probe; a member that cannot be classified is not allowed (fail closed)."""
+    """One un-retried probe; an unclassifiable member is LIMITED, not DENIED (a candidate)."""
     endpoint = next(iter(member.endpoints))
     try:
         return member.probe(endpoint)
