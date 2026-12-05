@@ -69,3 +69,22 @@ def test_reads_a_year_of_stored_iv30() -> None:
     cboe = compute_one(reader, GROUP, END, IvHistoryParams(source="cboe")).frame
     row = cboe.set_index("instrument_id").loc["EQ:A"]  # type: ignore[union-attr]
     assert row["iv30"] == pytest.approx(0.9 - 64 / 1000) and row["iv_rank_252d"] == 0.0
+
+
+def test_a_source_without_iv30_is_unknown_never_a_zero_rank() -> None:
+    """Schwab chains store a null ``iv30_cboe`` (ADR 0090): ``source = "cboe"`` reads no IV and
+    no rank for those sessions, and the rank over the sessions that have one ignores the nulls."""
+    writer, reader = store()
+    days = sessions_ending(END, 70)
+    for i, day in enumerate(days[5:]):
+        cboe = None if day == END else 0.3 + i / 1000  # the session itself came from Schwab
+        _write(writer, "rollups/instrument/iv30@v1", day, [
+            {"instrument_id": "EQ:A", "iv30": 0.2 + i / 1000, "iv30_cboe": cboe},
+            {"instrument_id": "EQ:B", "iv30": 0.2, "iv30_cboe": None},
+        ])  # fmt: skip
+    out = compute_one(reader, GROUP, END, IvHistoryParams(source="cboe")).frame
+    assert out is not None
+    rows = out.set_index("instrument_id")
+    for name in ("EQ:A", "EQ:B"):
+        assert pd.isna(rows.loc[name, "iv30"]) and pd.isna(rows.loc[name, "iv_rank_252d"])
+    assert rows.loc["EQ:B", "history_days"] == 0 and rows.loc["EQ:B", "rank_status"] == "UNKNOWN"

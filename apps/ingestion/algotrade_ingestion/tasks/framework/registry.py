@@ -467,12 +467,12 @@ TASKS: dict[str, Task] = {
         ),
         Task(
             "chains",
-            "option chains from the Cboe delayed feed",
+            "option chains: Schwab, else Cboe (failover, ADR 0090)",
             option_chains,
             ("chains/underlying_quotes", "chains/option_quotes", "chains/status"),
             entries_market.run_chains,
-            sources=("cboe",),
-            settings="sources.toml [cboe]",
+            sources=("chains",),
+            settings="sources.toml [chains] [schwab] [cboe]",
             params=(
                 SESSION,
                 Param("workers", ("--workers",), int, "parallel requests (default: sources.toml)"),

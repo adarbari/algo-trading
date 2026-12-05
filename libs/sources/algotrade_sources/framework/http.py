@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal, Protocol
 
+from algotrade_sources.framework.base import CircuitOpenError
 from algotrade_sources.framework.limiter import MAX_RETRY_AFTER_S
 
 DEFAULT_USER_AGENT = "algotrade-ingestion/0.1 (+https://github.com/adarbari/algo-trading)"
@@ -182,10 +183,6 @@ class RetryPolicy:
         return exc.status in self.give_up_statuses or (
             self.not_found is not None and self.not_found(exc)
         )
-
-
-class CircuitOpenError(RuntimeError):
-    """The vendor failed too many requests in a row this run; remaining items fail fast."""
 
 
 class CircuitBreaker:
