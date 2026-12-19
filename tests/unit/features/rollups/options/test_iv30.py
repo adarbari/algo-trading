@@ -58,6 +58,21 @@ def test_recovers_a_flat_vol_with_rates_and_dividends() -> None:
     assert out["atm_strike_near"] == 100.0  # F = 100.08: 100 is nearest
 
 
+def test_a_null_feed_iv30_is_no_value_not_zero() -> None:
+    """Schwab chains have no ``iv30`` (ADR 0090): ``iv30_cboe`` is NaN, ours is unaffected."""
+    rows = chain_rows("EQ:A", END, 100.0, {NEAR: 0.30, FAR: 0.30}, 0.04)
+    inputs = {
+        iv30.OPTIONS: pd.DataFrame(list(rows)),
+        iv30.RATES: pd.DataFrame({"tenor_days": [30, 365], "rate_cont": [0.04, 0.04]}),
+        iv30.UNDERLYINGS: pd.DataFrame(
+            {"instrument_id": ["EQ:A"], "price": [100.0], "iv30": [None]}
+        ),
+        iv30.DIVIDENDS: pd.DataFrame({"instrument_id": [], "session_date": [], "div_yield": []}),
+    }
+    out = iv30.compute(inputs, END, Iv30Params()).set_index("instrument_id").loc["EQ:A"]
+    assert pd.isna(out["iv30_cboe"]) and out["iv30"] == pytest.approx(0.30, abs=1e-6)
+
+
 def test_term_structure_is_linear_in_total_variance() -> None:
     rows = chain_rows("EQ:A", END, 100.0, {NEAR: 0.20, FAR: 0.40}, 0.04)
     got = run(rows, {"EQ:A": 100.0}).loc["EQ:A", "iv30"]

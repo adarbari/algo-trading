@@ -610,7 +610,7 @@ an open circuit breaker, never attempted, or `STALE_CHRONIC`: stale for more tha
 `max_chain_stale_sessions` sessions, ADR 0054) above `max_chain_fetch_failures` (2% of the
 universe) FAIL `chains_fetch`, because the night's data is missing; **stale chains**
 (`STALE_DATA`: the feed served an older session) are graded per tier, the tier stored with each
-status row at fetch time (`tasks/market/tiers.py`: core = S&P 500, `[cboe] priority_symbols`,
+status row at fetch time (`tasks/market/tiers.py`: core = S&P 500, `[chains] priority_symbols`,
 HIGH liquidity): above `max_chain_stale_share_core` (2%) of core chains FAIL `chains_stale_core`,
 above `max_chain_stale_share` (20%) of the rest FAIL `chains_stale_rest`. Both details report the
 OK / STALE_DATA / NO_CHAIN / NO_STANDARD_SERIES counts. It is scheduled

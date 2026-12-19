@@ -55,13 +55,13 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
 
 
 SETTINGS = SourcesSettings(
-    actions_window=(-3, 10), earnings_days=20, earnings_lookback_days=7, cboe_workers=8
+    actions_window=(-3, 10), earnings_days=20, earnings_lookback_days=7, chain_workers=8
 )
 SOURCES: dict[str, Any] = {
     "massive_corporate_actions": "ca",
     "nasdaq_earnings": "ea",
     "massive_bars": "mb",
-    "cboe": "cb",
+    "chains": "cb",
 }
 
 

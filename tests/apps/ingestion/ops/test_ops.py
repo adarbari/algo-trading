@@ -34,7 +34,7 @@ def test_sources_settings_defaults_and_overrides() -> None:
     doc = {
         "raw_retention_days": 30,
         "staging_retention_days": 3,
-        "cboe": {"workers": 8},
+        "chains": {"workers": 8},
         "nasdaq_earnings": {"enabled": False, "days": 20},
         "massive": {"min_interval_s": 0.5, "corporate_actions_window": [-3, 10]},
         "quality": {"max_universe_change": 0.2},
@@ -43,7 +43,7 @@ def test_sources_settings_defaults_and_overrides() -> None:
     }
     s = load_sources(MemoryConfigStore({("site", "settings", "sources"): doc}))
     earnings = s.vendor("nasdaq_earnings")
-    assert (s.raw_retention_days, s.cboe_workers, earnings.enabled, s.earnings_days) == (
+    assert (s.raw_retention_days, s.chain_workers, earnings.enabled, s.earnings_days) == (
         30,
         8,
         False,

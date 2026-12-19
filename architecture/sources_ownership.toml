@@ -109,17 +109,30 @@ allowed = [
 ]
 section = "docs/adr/0019-ownership-and-boundaries.md#r3-tasks-get-sources-from-the-registry"
 detect = [
-    { import = "algotrade_sources", except = ["algotrade_sources.framework.base", "algotrade_sources.framework.holdings", "algotrade_sources.framework.registry", "algotrade_sources.framework.series", "algotrade_sources.framework.session_thread"] },
+    { import = "algotrade_sources", except = ["algotrade_sources.framework.base", "algotrade_sources.framework.failover", "algotrade_sources.framework.holdings", "algotrade_sources.framework.registry", "algotrade_sources.framework.series", "algotrade_sources.framework.session_thread"] },
     { string = "nasdaqlisted" },
     { string = "otherlisted" },
     { string = "dividends" },
 ]
 
 [[responsibility]]
+id = "source-failover"
+description = "Serve one pass of a dataset from ONE of several account-based sources, in the configured order (ADR 0090): a probe per member at the start of a run, the first the vendor allows serving, `advance` to the next only between passes when the active member is blocked (circuit open, 401 / 403), the served member named in `name` so raw paths and the `source` column never mix members; the registry builds it from `[chains] order`, the chains task advances it"
+owner = ["libs/sources/algotrade_sources/framework/failover.py"]
+allowed = [
+    "libs/sources/algotrade_sources/framework/registry.py",  # builds the failover over the available members
+    "apps/ingestion/algotrade_ingestion/tasks/market/option_chains.py",  # starts it and runs a blocked pass's failures on the next member
+]
+section = "docs/adr/0090-option-chains-through-a-failover-of-account-based-sources.md#decision"
+detect = [{ import = "algotrade_sources.framework.failover" }, { call = "FailoverSource" }]
+
+[[responsibility]]
 id = "vendor-access-probe"
 description = "What a vendor lets one key do: classify one un-retried answer ALLOWED / DENIED (401 / 402 / 403 or an upgrade body) / LIMITED (429, a quota body, an empty payload for a covered name), and the AccessProbe base of a vendor's probe source (the Access / Verdict / ProbeSource vocabulary is in base.py, which tasks may import) (ADR 0068)"
 owner = ["libs/sources/algotrade_sources/framework/access.py"]
 allowed = [
+    "libs/sources/algotrade_sources/vendors/cboe/option_chains.py",  # its probe for the chain failover (ADR 0090)
+    "libs/sources/algotrade_sources/vendors/schwab/option_chains.py",  # its probe for the chain failover (ADR 0090)
     "libs/sources/algotrade_sources/vendors/finnhub/probe.py",  # names Finnhub's endpoints
     "libs/sources/algotrade_sources/vendors/fmp/probe.py",  # names FMP's endpoints
 ]

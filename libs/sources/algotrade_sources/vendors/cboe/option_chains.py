@@ -13,22 +13,26 @@ Notes for point-in-time correctness:
 """
 
 import json
-from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
 
 from algotrade.core.model.instruments import AssetClass, instrument_id
 from algotrade.core.model.options import is_standard_root, parse_osi
-from algotrade_sources.framework.base import FetchRequest, Normalized
+from algotrade_sources.framework.access import classify
+from algotrade_sources.framework.base import (
+    FetchRequest,
+    Normalized,
+    ParsedChain,
+    Verdict,
+)
 from algotrade_sources.framework.http import Http, HttpError
 
 SOURCE = "cboe_delayed"
 DATASET = "option_chain"
 URL = "https://cdn-api.cboe.com/api/global/delayed_quotes/options/{symbol}.json"
-UNDERLYINGS_TABLE = "chains/underlying_quotes"
-OPTIONS_TABLE = "chains/option_quotes"
 _QUOTE_FIELDS = (
     "bid",
     "ask",
@@ -46,15 +50,6 @@ _QUOTE_FIELDS = (
 )
 
 
-@dataclass(frozen=True)
-class ParsedChain:
-    session_date: date
-    snapshot_ts: datetime
-    underlying: pd.DataFrame  # one row, chains/underlying_quotes columns (minus common)
-    options: pd.DataFrame  # chains/option_quotes columns (minus common)
-    nonstandard_series: int
-
-
 def missing_chain(exc: HttpError) -> bool:
     """Cboe's CDN serves chains from S3: a symbol with no published chain answers 403 with
     S3's ``AccessDenied`` XML (measured 2026-10-03: 21 of 25 sampled "403" symbols had chains
@@ -64,13 +59,19 @@ def missing_chain(exc: HttpError) -> bool:
 
 
 class CboeOptionsSource:
-    """Implements ``sources.base.Source``. Request key = Cboe symbol (``_SPX`` for indexes)."""
+    """Implements ``sources.base.Source`` and ``ProbeSource`` (the failover's start-of-run probe).
+    Request key = Cboe symbol (``_SPX`` for indexes)."""
 
     name = SOURCE
     dataset = DATASET
 
     def __init__(self, http: Http) -> None:
         self._http = http
+        self.endpoints: Mapping[str, str] = {"chain": URL.format(symbol="SPY")}
+
+    def probe(self, endpoint: str) -> Verdict:
+        """ONE un-retried request for SPY's chain, classified (``framework/access.py``)."""
+        return classify(self._http.answer(self.endpoints[endpoint]))
 
     def fetch(self, request: FetchRequest) -> bytes | None:
         return self._http.get(URL.format(symbol=request.key))
@@ -85,11 +86,7 @@ class CboeOptionsSource:
         parsed = parse_chain(request.key, request.instrument_id, payload)
         if parsed is None:
             return None
-        return Normalized(
-            session_date=parsed.session_date,
-            tables={UNDERLYINGS_TABLE: parsed.underlying, OPTIONS_TABLE: parsed.options},
-            notes={"nonstandard_series": parsed.nonstandard_series},
-        )
+        return parsed.normalized()
 
 
 def _float(value: Any) -> float | None:

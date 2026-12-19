@@ -20,9 +20,12 @@ from algotrade_ingestion.tasks.market.option_chains import (
     prioritise,
 )
 from algotrade_ingestion.tasks.reference.universe_import import UniverseFile, import_universe
-from algotrade_sources.framework.http import HttpError, RetryPolicy
+from algotrade_sources.framework.base import ProbeSource, SourceDeniedError
+from algotrade_sources.framework.failover import FailoverSource, NoMemberError
+from algotrade_sources.framework.http import CircuitBreaker, HttpError, RetryPolicy
 from algotrade_sources.framework.limiter import Limiter, Pacing
 from algotrade_sources.vendors.cboe.option_chains import URL, CboeOptionsSource
+from algotrade_sources.vendors.schwab.option_chains import SchwabOptionsSource
 from tests.helpers.ingest_fakes import CountingLimiter, http_for, task_ctx
 from tests.helpers.payloads import cboe as fx
 from tests.helpers.stored_frames import stamped, write_reference
@@ -433,3 +436,104 @@ def test_probe_never_turns_a_published_run_back_into_waiting() -> None:
     again = run(writer, stale, universe(*names), probe=True, probe_size=3, retry_pause_s=0)
     assert again.run_id == first.run_id and again.status is RunStatus.PARTIAL
     assert "probe" not in again.stats
+
+
+# ----------------------------------------------------------------------------- failover (ADR 0090)
+
+
+def schwab_then_denied(after_probe: Exception | None = None) -> SchwabOptionsSource:
+    """A Schwab member whose probe is ALLOWED and whose every later request raises ``after_probe``
+    (the token or the account was refused mid-run)."""
+    seen: list[str] = []
+
+    def transport(url: str) -> bytes:
+        seen.append(url)
+        if len(seen) == 1 or after_probe is None:
+            return b'{"symbol":"SPY","callExpDateMap":{"x":1}}'
+        raise after_probe
+
+    return SchwabOptionsSource(http_for(transport, NO_RETRY))
+
+
+def cboe_member(feed: FakeFeed) -> CboeOptionsSource:
+    feed.payloads.setdefault("SPY", fx.payload("SPY"))  # what the probe asks for
+    return CboeOptionsSource(http_for(feed, NO_RETRY))
+
+
+def failover(*members: ProbeSource) -> FailoverSource:
+    return FailoverSource(list(members))
+
+
+def test_a_denied_schwab_pass_moves_its_failures_to_cboe_as_a_new_pass() -> None:
+    backend = MemoryBackend()
+    writer, reader = StoreWriter(backend), StoreReader(backend)
+    feed = FakeFeed({"A": fx.payload("A"), "B": fx.payload("B")})
+    schwab = schwab_then_denied(SourceDeniedError("Schwab answered HTTP 403"))
+    source = failover(schwab, cboe_member(feed))
+    record = ingest_option_chains(
+        task_ctx(writer, clock=CLOCK), source, universe("A", "B"), DAY, ChainJobConfig(workers=1)
+    )
+    assert record.items == {"EQ:A": "OK", "EQ:B": "OK"}
+    assert record.status is RunStatus.COMPLETE
+    assert record.stats["served_by"] == ["schwab_chains", "cboe_delayed"]
+    assert any("schwab_chains -> cboe_delayed" in r for r in record.stats["failover"])
+    options = reader.table(OPTIONS, DAY)
+    assert options is not None and set(options["source"]) == {
+        "cboe_delayed"
+    }  # the member that answered
+    assert backend.raw.get("cboe_delayed", "option_chain", DAY, record.run_id, "A") is not None
+
+
+def test_a_blocked_cboe_circuit_falls_back_to_the_next_member() -> None:
+    """The first member is Cboe behind a block (403s open its circuit); the second answers."""
+    writer = StoreWriter(MemoryBackend())
+
+    def blocked_feed(url: str) -> bytes:
+        if "/SPY." in url:
+            return fx.payload("SPY")  # the start-of-run probe still passes
+        raise HttpError(403)
+
+    http = http_for(blocked_feed, NO_RETRY)
+    http.breaker = CircuitBreaker("cboe", 2)
+    second = cboe_member(FakeFeed({"A": fx.payload("A"), "B": fx.payload("B")}))
+    second.name = "second_chain"  # a stand-in for the next member
+    record = ingest_option_chains(
+        task_ctx(writer, clock=CLOCK),
+        failover(CboeOptionsSource(http), second),
+        universe("A", "B", "C"),
+        DAY,
+        ChainJobConfig(workers=1),
+    )
+    assert record.items["EQ:A"] == record.items["EQ:B"] == "OK"
+    assert record.stats["served_by"] == ["cboe_delayed", "second_chain"]
+
+
+def test_denied_with_no_member_left_is_a_fetch_error_never_no_chain() -> None:
+    """Fail closed: a refused account must not read as 'this ticker has no options'."""
+    writer = StoreWriter(MemoryBackend())
+    source = failover(schwab_then_denied(SourceDeniedError("Schwab answered HTTP 401")))
+    record = ingest_option_chains(
+        task_ctx(writer, clock=CLOCK),
+        source,
+        universe("A", "B"),
+        DAY,
+        ChainJobConfig(workers=1, retry_pause_s=0),
+    )
+    assert all(v.startswith("FETCH_ERROR") for v in record.items.values())
+    assert "NO_CHAIN" not in record.items.values()
+    assert record.status is not RunStatus.COMPLETE
+
+
+def test_no_allowed_member_at_the_start_fails_the_run_with_nothing_published() -> None:
+    backend = MemoryBackend()
+    writer, reader = StoreWriter(backend), StoreReader(backend)
+
+    def forbidden(url: str) -> bytes:
+        raise HttpError(403)
+
+    source = failover(CboeOptionsSource(http_for(forbidden, NO_RETRY)))
+    with pytest.raises(NoMemberError, match="DENIED"):
+        ingest_option_chains(
+            task_ctx(writer, clock=CLOCK), source, universe("A"), DAY, ChainJobConfig()
+        )
+    assert reader.table(OPTIONS, DAY) is None

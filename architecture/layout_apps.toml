@@ -28,7 +28,7 @@ purpose = "the golden synthetic fixture source (generators, catalogue, CSV files
 
 [[dir]]
 path = "libs/sources/algotrade_sources/framework"
-purpose = "non-vendor source machinery: protocols, HTTP, pacing, the source registry, a session source served on its own thread (session_thread), the verdict on what a vendor key may call (access)"
+purpose = "non-vendor source machinery: protocols, HTTP, pacing, the source registry, a session source served on its own thread (session_thread), the verdict on what a vendor key may call (access), the failover of sources serving one dataset (failover)"
 contracts = ["Layout: only the source registry imports vendor folders"]
 
 [[dir]]
