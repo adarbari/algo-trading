@@ -50,6 +50,7 @@ from algotrade_sources.vendors.nasdaq.earnings import NasdaqEarningsSource
 from algotrade_sources.vendors.nasdaq.symbol_directory import NasdaqTraderSource
 from algotrade_sources.vendors.proshares.etf_holdings import ProsharesHoldings
 from algotrade_sources.vendors.published.csv_series import PublishedSeries
+from algotrade_sources.vendors.schwab.option_chains import SchwabOptionsSource
 from algotrade_sources.vendors.sec.company_facts import SecCompanyFacts
 from algotrade_sources.vendors.sec.daily_index import SecDailyIndex
 from algotrade_sources.vendors.sec.edgar import SecSubmissions, SecTickerMap
@@ -97,6 +98,13 @@ def cboe() -> Adapter:
     payload = fx.payload("TEST")
     source = CboeOptionsSource(http_for(lambda url: payload, RetryPolicy(tries=1)))
     return source, FetchRequest("TEST", "EQ:TEST", fx.SESSION)
+
+
+def schwab() -> Adapter:
+    """The documented-schema fixture (not a recorded payload; the owner records a real one)."""
+    payload = (FIXTURES / "schwab" / "chain_aapl.json").read_bytes()
+    source = SchwabOptionsSource(http_for(lambda url: payload, RetryPolicy(tries=1)))
+    return source, FetchRequest("AAPL", "EQ:AAPL", date(2026, 11, 27))
 
 
 def ibkr() -> Adapter:
@@ -413,6 +421,7 @@ ADAPTERS: dict[str, Callable[[], Adapter]] = {
     "massive_actions": massive_actions,
     "nasdaq_earnings": nasdaq_earnings,
     "cboe": cboe,
+    "schwab": schwab,
     "golden": golden,
     "ibkr": ibkr,
     "nasdaq_trader": nasdaq_trader,

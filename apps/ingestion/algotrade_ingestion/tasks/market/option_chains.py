@@ -3,7 +3,7 @@
 Behaviour carried over from the original liquidity_screen.py and made stricter:
 - the most important underlyings are fetched first (``prioritise``), so a run cut short by
   the vendor or the clock still has them: S&P 500 members and the configured
-  ``[cboe] priority_symbols``, then by the latest ``feature.liquidity_class`` and
+  ``[chains] priority_symbols``, then by the latest ``feature.liquidity_class`` and
   ``feature.option_chain_oi`` (expression features), then the rest alphabetically;
 - every ticker gets a status and a tier (``tiers.py``: core or rest, recorded at fetch time
   for the acceptance check) (OK, NO_CHAIN, NO_STANDARD_SERIES, STALE_DATA, FETCH_ERROR);
@@ -13,6 +13,10 @@ Behaviour carried over from the original liquidity_screen.py and made stricter:
   retry after Cboe's delayed feed rolls over refreshes them and keeps the earlier OK rows;
 - failures get a second, gentler pass with one worker, after a cool-down the source's shared
   limiter applies to every process (``Throttled``);
+- the source is a failover over account-based members (``[chains] order``, ADR 0090): the first
+  the vendor allows at the start serves the run; a pass that ends with the member blocked (circuit
+  open, 401 / 403) moves its failures to the next member, in a new pass (never mixed within one),
+  so ``source`` names the member that answered each row, and the run notes record who served;
 - raw responses are saved before parsing (``IngestRun.fetch``), so normalisation can be
   replayed.
 
@@ -49,6 +53,7 @@ from algotrade_ingestion.tasks.framework.run import (
 )
 from algotrade_ingestion.tasks.market.tiers import CLASS_RANK, Tiers, load_tiers
 from algotrade_sources.framework.base import FetchRequest, Source, Throttled
+from algotrade_sources.framework.failover import FailoverSource
 
 TASK = "option_chains"
 OPTIONS, UNDERLYINGS, STATUS = "chains/option_quotes", "chains/underlying_quotes", "chains/status"
@@ -159,6 +164,17 @@ def _run_pass(run: IngestRun, source: Source, todo: Sequence[Underlying], worker
             run.checkpoint()
 
 
+def _run_pass_with_failover(
+    run: IngestRun, source: Source, todo: Sequence[Underlying], workers: int
+) -> None:
+    """``_run_pass``, then while the member was blocked during it (``FailoverSource.tripped``):
+    switch to the next member and run this pass's failed names on it, as a new pass."""
+    _run_pass(run, source, todo, workers)
+    while isinstance(source, FailoverSource) and source.tripped and source.advance():
+        failed = [u for u in todo if run.items.get(u.instrument_id, "").startswith("FETCH")]
+        _run_pass(run, source, failed, workers)
+
+
 def _sample(todo: Sequence[Underlying], size: int) -> list[Underlying]:
     """``size`` names evenly spaced over ``todo`` (fetch order), so every tier is sampled."""
     return [todo[i * len(todo) // size] for i in range(size)]
@@ -205,6 +221,8 @@ def ingest_option_chains(
     probe = config.probe and not (earlier is not None and earlier.status in PUBLISHED)
     with IngestRun(ctx, TASK, session_date, resume=True) as run:
         run.checkpoint()
+        if isinstance(source, FailoverSource):
+            source.start()  # one probe per member; none allowed fails the run at once
         tier_rule = load_tiers(run.reader, session_date, config.priority_symbols, ctx.configs)
         ordered, tiers = prioritise(
             run.reader, session_date, universe, config.priority_symbols, ctx.configs, tier_rule
@@ -212,7 +230,7 @@ def ingest_option_chains(
         todo = [u for u in ordered if u.instrument_id not in run.items]
         if probe and len(todo) >= 2 * config.probe_size:
             sample = _sample(todo, config.probe_size)
-            _run_pass(run, source, sample, config.workers)
+            _run_pass_with_failover(run, source, sample, config.workers)
             projected = _stale_projection(run, sample, len(todo), len(universe))
             run.stats["probe"] = {"sampled": len(sample), "projected_stale_share": projected}
             if projected > config.probe_max_stale_share:
@@ -223,12 +241,12 @@ def ingest_option_chains(
                 return run.record  # nothing published; the staging is kept for the resume
             sampled = {u.instrument_id for u in sample}
             todo = [u for u in todo if u.instrument_id not in sampled]
-        _run_pass(run, source, todo, config.workers)
+        _run_pass_with_failover(run, source, todo, config.workers)
         failed = [u for u in ordered if run.items.get(u.instrument_id, "").startswith("FETCH")]
         if failed:
             if isinstance(source, Throttled):
                 source.cool_down(config.retry_pause_s)
-            _run_pass(run, source, failed, 1)
+            _run_pass_with_failover(run, source, failed, 1)
         _publish(run, universe, tier_rule, source.name)
         counts = run.counts()
         no_chain_share = counts.get("NO_CHAIN", 0) / len(universe) if universe else 0.0
@@ -238,6 +256,8 @@ def ingest_option_chains(
             order_tiers=tiers,
             tier_sources=tier_rule.sources(),
         )
+        if isinstance(source, FailoverSource):
+            run.stats.update(source.notes())  # served_by, failover
         if no_chain_share > MAX_NO_CHAIN_SHARE:
             run.partial(f"{no_chain_share:.0%} of optionable names returned no chain")
     return run.record  # staging: dropped by IngestRun unless retryable items remain

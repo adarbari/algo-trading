@@ -314,7 +314,7 @@ def check_coverage(reader: StoreReader, session: date, s: SourcesSettings) -> li
     fs = site_features(site_store(None))
     pop = _population(reader, session)
     frames: dict[str, pd.DataFrame | None] = {}
-    today = cells(reader, session, s.coverage, s.cboe_priority_symbols, fs, pop, frames)
+    today = cells(reader, session, s.coverage, s.chain_priority_symbols, fs, pop, frames)
     if pop is None or today is None:
         return [Check("coverage", "FAIL", "no universe or reference snapshot to measure against")]
     days = {r.feature: _previous(reader, session, fs, r) for r in s.coverage}
@@ -323,7 +323,7 @@ def check_coverage(reader: StoreReader, session: date, s: SourcesSettings) -> li
         rules = tuple(r for r in s.coverage if days[r.feature] == day)
         prev |= {
             (c.feature, c.tier): c.share
-            for c in cells(reader, day, rules, s.cboe_priority_symbols, fs) or []
+            for c in cells(reader, day, rules, s.chain_priority_symbols, fs) or []
         }
     checks = []
     for rule in s.coverage:

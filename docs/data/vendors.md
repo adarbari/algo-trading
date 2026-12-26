@@ -7,7 +7,7 @@ Every vendor sits behind the same source interface in `libs/sources/algotrade_so
 swapping a vendor never touches storage, features, strategies or the UI.
 
 **Pacing is shared.** Each source is declared once in `sources/framework/registry.py` with its
-`config/site/sources.toml` section and a limiter key (`cboe`, `nasdaqtrader`, `ssga`,
+`config/site/sources.toml` section and a limiter key (`schwab`, `cboe`, `nasdaqtrader`, `ssga`,
 `nasdaq`, `ishares`, `proshares`, `massive`, `sec`, `treasury`, `fred`, `tiingo`, `fmp`, `finnhub`, `yahoo`, `published`, `ibkr`, `ibkr_historical`). One limiter per key (`sources/framework/limiter.py`)
 spaces requests across every worker thread **and every process** on the machine (a lock file
 per key under `[http] limits_dir`, default `var/run/limits/`), so a backfill and the nightly
@@ -44,7 +44,7 @@ circuit opens: the rest of the run's items for that vendor fail at once with
 | Revenue, net income, diluted EPS (TTM, P/E) | SEC EDGAR company facts (the same document and request as the share counts) | none planned | Implemented, `financials@v3` |
 | Daily stock and ETF bars (swing / momentum) | Massive (formerly Polygon) free tier: all US tickers, 2 years history, 5 calls/min; "grouped daily" = whole market in 1 call | Alpaca (free account), IBKR, Yahoo (unofficial, history backfill only) | |
 | IV history / IV rank (enrichment) | **IBKR** (ADR 0028): IB's daily 30-day IV and HV per underlying, years of history; personal-use licence | our IV30 history (from the Cboe chains), the fallback | Implemented: `ibkr_iv@v1`, `iv_rank` with `iv_rank_source` |
-| End-of-day option chains | **Cboe delayed-quotes feed** (ADR 0014): whole chain + Greeks + IV + OI and the underlying's `iv30` in one request per underlying; about 4.2k requests a night | IBKR for a focused list / cross-check; Schwab Trader API (free with account; Greeks; all expiries in one call; 120 req/min); Tradier (needs a brokerage account for Greeks); Alpaca (free indicative feed, history from 2024-02); Massive options (paid, from ~$29/mo; licensed fallback) | No free source covers end-of-day chains for the whole universe with history. **We build our own IV history from day one.** |
+| End-of-day option chains | **Failover of account-based sources** (ADR 0090, `[chains] order`): **Schwab Market Data** `/chains` first (below), **Cboe delayed-quotes feed** (ADR 0014; Cloudflare-blocked since 2026-11-19, not evaded) last; Massive options snapshot deferred. The Cboe feed: whole chain + Greeks + IV + OI and the underlying's `iv30` in one request per underlying; about 4.2k requests a night | IBKR for a focused list / cross-check; Schwab Trader API (free with account; Greeks; all expiries in one call; 120 req/min); Tradier (needs a brokerage account for Greeks); Alpaca (free indicative feed, history from 2024-02); Massive options (paid, from ~$29/mo; licensed fallback) | No free source covers end-of-day chains for the whole universe with history. **We build our own IV history from day one.** |
 | End-of-day option chains, history 2002 on (survivorship-free) | **HistoricalOptionData Level 2** (DeltaNeutral LLC; $1,495 once, daily or monthly zips of CSVs, the owner downloads them; `sources/vendors/historicaloptiondata`, `hod_files`, a folder source, no HTTP): raw 16:00 bid / ask / last / volume / open interest for about 4,300 underlyings incl. delisted names, plus stock quotes, option statistics, dividends and splits; personal licence | ORATS ($599, 2007 on) | Implemented (ADR 0084): `option-history-import` into its own store, `docs/data/option-history.md` |
 | Futures (later) | **IBKR** (contracts, history, including recently expired) | Databento (pay-as-you-go history), Massive futures (paid), Yahoo/Stooq continuous (unofficial, unclear rolls) | |
 | Risk-free rates (option pricing) | **U.S. Treasury daily par yield curve** (official, free, no key; one CSV per year) | FRED (`DGS*`, needs a key), SOFR (overnight only) | Implemented, phase 2b.1 (ADR 0021) |
@@ -52,11 +52,20 @@ circuit opens: the rest of the run's items for that vendor fail at once with
 | Short interest (twice a month) and daily short-sale volume | **FINRA Query API** (`api.finra.org`, anonymous; `consolidatedShortInterest` by `settlementDate`, `regShoDaily` by `tradeReportDate`); `no_ml` tables | `cdn.finra.org` daily files (website terms: no ML, no database), Nasdaq short-interest pages (scraping), FMP (paid) | Implemented (EB D9): `short-interest`, `short-volume` |
 | Synthetic | `sources/fixtures/` (golden datasets) | — | Lets the whole pipeline run in CI with no account |
 
-## Cboe delayed-quotes feed (primary for options)
+## Schwab Market Data chains (primary for options, ADR 0090)
+
+`GET api.schwabapi.com/marketdata/v1/chains?symbol=<S>&contractType=ALL&includeUnderlyingQuote=true`:
+one call per underlying, read with the owner's own developer app (`vendors/schwab/`,
+`[schwab] enabled = false` until set up; `ALGOTRADE_SCHWAB_*` in `.env.example`). The refresh token
+expires every 7 days (the owner re-consents weekly); a refused token, 401 or 403 raises, never
+"no chain". Paced at 0.55 s (the 120 a minute is third-party-reported: **owner to confirm**).
+Volatility percent becomes a decimal, the session is the New York date, `iv30` is null (UNKNOWN).
+The fixture follows the documented schema, not a recorded payload. Licence: an open owner decision.
+
+## Cboe delayed-quotes feed (last in the chain failover; blocked since 2026-11-19)
 
 `https://cdn-api.cboe.com/api/global/delayed_quotes/options/<SYMBOL>.json` (index options
-use a leading underscore, e.g. `_SPX`). Checked 2026-10-02: SPY returned 13,280 contracts
-in about 0.3 s.
+use a leading underscore, e.g. `_SPX`). Checked 2026-10-02: SPY returned 13,280 contracts.
 
 | Per contract | bid/ask (+ sizes), last, volume, open interest, IV, delta, gamma, vega, theta, rho, theo |
 |---|---|
@@ -64,28 +73,19 @@ in about 0.3 s.
 
 Caveats, handled in `libs/sources/algotrade_sources/vendors/cboe/option_chains.py`:
 
-- **Not a licensed product.** It is the undocumented feed behind cboe.com and can change or
-  disappear. Check Cboe's site terms; keep Massive or Schwab as the fallback.
-- Delayed quotes. The snapshot is taken after the close, so it is valid for end-of-day use.
-- `open_interest` is OCC's figure as of the previous session.
-- Greeks and IV are Cboe's model values; ours (`quant/`) will cross-check them.
-- **Rate limit (measured 2026-10-03, `cdn-api.cboe.com`, our User-Agent):** Cloudflare allows
-  about **60 requests per rolling minute**. 1 request/s for 60 s: all 200 (p50 latency 0.45 s);
-  2/s: HTTP 429 with body `error code: 1015` after ~13 s; 1.2/s: 429 at request 69 (57 s).
-  The 429 carries `Retry-After` of ~47–60 s and the ban lifts after about a minute. We pace
-  at `[cboe] min_interval_s = 1.05` (~57/min, just under the limit; 2 workers share the one
-  limiter), backing off up to `max_interval_s = 5.0` on 429s or errors and recovering after
-  clean streaks: **~75 min for the ~4.2k-underlying universe** (was 1.5 s, ~105 min).
-- Fetch order: the configured `[cboe] priority_symbols` (SPY, QQQ, IWM, sector ETFs, VIX
-  ETPs...) and S&P 500 members first, then by the latest `liquidity_class@v1` (HIGH, MEDIUM,
-  LOW, UNKNOWN) and chain open interest, then the rest alphabetically, so a run cut short
-  still has the names that matter (`chains` run stats: `order_tiers`).
-  The CDN serves chains from S3, so a symbol with **no published chain answers 403 with S3's
-  `AccessDenied` XML**: that one response is read as NO_CHAIN and does not count towards the
-  circuit breaker (`missing_chain` in the Cboe adapter). Any other 403 (e.g. a Cloudflare
-  block, which is HTML) stays an error, and a run where more than 25% of optionable names
-  return no chain is PARTIAL. (Found 2026-10-03: a run of missing symbols had tripped the
-  breaker and skipped 815 names, ~84% of which did have chains.)
+- **Not a licensed product:** the undocumented feed behind cboe.com; it can change or disappear.
+- Delayed quotes, valid for end-of-day use; `open_interest` is OCC's figure of the previous session;
+  Greeks and IV are Cboe's model values (ours, `quant/`, cross-check them).
+- **Rate limit (measured 2026-10-03):** Cloudflare allows ~**60 requests per rolling minute**
+  (1/s all 200; 2/s and 1.2/s answer 429 `error code: 1015` with `Retry-After` ~47-60 s). Paced at
+  `[cboe] min_interval_s = 1.05` (~57/min; 2 workers share the limiter), backing off to
+  `max_interval_s = 5.0` on 429s or errors: **~75 min for the ~4.2k-underlying universe**.
+- Fetch order: the configured `[chains] priority_symbols` (SPY, QQQ, IWM, sector ETFs, VIX
+  ETPs...) and S&P 500 members first, then by the latest `liquidity_class@v1` and chain open
+  interest, then the rest alphabetically, so a cut-short run keeps the names that matter.
+  A symbol with **no published chain answers 403 with S3's `AccessDenied` XML**: read as NO_CHAIN,
+  not counted by the circuit breaker (`missing_chain`); any other 403 (a Cloudflare block, HTML)
+  stays an error, and over 25% of optionable names with no chain makes the run PARTIAL.
 - Raw responses are about 1–3 GB/day across the universe, so raw retention is limited
   (ADR 0014, `algotrade-ingest purge-raw --keep-days 90`).
 
@@ -466,7 +466,7 @@ same key, header and `massive` limiter as the bars (`sources/vendors/massive/ove
 We store `description`, `homepage_url` and `total_employees`; a response took 0.2 to 0.5 s.
 At 5 requests a minute 5.7k stocks and ADRs take about 20 hours, so the nightly step asks for at
 most `[massive] descriptions_per_night` (100, about 21 minutes, after bars and screens) in this
-order: `[cboe] priority_symbols`, S&P 500 members by liquidity, names with a liquidity class,
+order: `[chains] priority_symbols`, S&P 500 members by liquidity, names with a liquidity class,
 the rest. A ticker is asked again after `descriptions_refresh_days` (365, on a slot day by key).
 Stocks Massive has no text for (and 404s) are stored as markers and asked again after 30 days
 (new IPOs), not every night. Every ingest command runs under the one ingest lock, so a hand

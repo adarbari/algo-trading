@@ -640,6 +640,7 @@ modules = [
     "algotrade_sources.vendors.nasdaq",
     "algotrade_sources.vendors.proshares",
     "algotrade_sources.vendors.published",
+    "algotrade_sources.vendors.schwab",
     "algotrade_sources.vendors.sec",
     "algotrade_sources.vendors.sec_cover",
     "algotrade_sources.vendors.sec_text",

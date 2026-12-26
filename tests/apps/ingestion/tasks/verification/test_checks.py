@@ -136,6 +136,17 @@ def test_implied_vol_ours_and_cboe() -> None:
     ]
 
 
+def test_a_null_cboe_iv30_from_a_source_that_has_none_is_na_never_a_zero() -> None:
+    """Schwab chains carry no iv30 (ADR 0090): the check has no value, it does not compare 0."""
+    iv = pd.DataFrame({"date": [SESSION], "close": [0.262622]})
+    g = grader()
+    checks.compare_iv(g, pd.Series({"iv30": 0.25, "iv30_cboe": float("nan")}), iv, SESSION)
+    assert [(r.check, r.status, r.ours) for r in g.rows] == [
+        ("iv30", "PASS", 0.25),
+        ("iv30_cboe", "NA", None),
+    ]
+
+
 def test_option_mid_within_the_spread_band() -> None:
     ours = pd.Series({"right": "C", "strike": 230.0, "expiry": date(2026, 11, 20),
                       "bid": 5.0, "ask": 5.4})  # fmt: skip

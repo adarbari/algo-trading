@@ -93,6 +93,7 @@ owner = "apps/ingestion/algotrade_ingestion/tasks/profile/descriptions.py"
 [[table]]
 name = "chains/underlying_quotes"
 owner = "apps/ingestion/algotrade_ingestion/tasks/market/option_chains.py"
+note = "ADR 0090: `source` names the chain source that served the row (schwab_chains, cboe_delayed); a Schwab row has iv30 null (UNKNOWN, never 0); the licence of Schwab-derived chain features is an owner decision (recommended personal until Schwab's terms are confirmed)"
 
 [[table]]
 name = "chains/option_quotes"

@@ -20,18 +20,19 @@ stores the verdicts (``analyst/vendor_access``); the vendor module only names th
 import json
 from collections.abc import Mapping
 
-from algotrade_sources.framework.base import Access, FetchRequest, Normalized, Verdict
+from algotrade_sources.framework.base import (
+    Access,
+    FetchRequest,
+    Normalized,
+    UnclassifiedError,
+    Verdict,
+)
 from algotrade_sources.framework.http import Answer, Http
 
 DENIED_STATUSES = (401, 402, 403)
 DENIED_WORDS = ("upgrade", "restricted", "premium", "don't have access", "not available under")
 LIMITED_WORDS = ("limit reach", "rate limit", "too many requests", "quota")
 MESSAGE_KEYS = ("Error Message", "error", "message")
-
-
-class UnclassifiedError(RuntimeError):
-    """The answer is neither a success nor a refusal the vendor documents (an outage, a bad
-    request): the endpoint's access is unknown, not denied."""
 
 
 def classify(answer: Answer) -> Verdict:

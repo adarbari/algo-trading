@@ -24,19 +24,32 @@ error_window = 50                # share of the last N responses slow the vendor
 speedup_after = 100              # this many responses in a row without an error ...
 speedup_factor = 1.05            # ... divide the interval by this (never below the floor)
 
-[cboe]                           # option chains (delayed feed), one request per underlying
-enabled = true
+[chains]                         # option chains: the failover of account-based sources (ADR 0090)
+order = ["schwab", "cboe"]       # first available at the start of a run serves it; a pass that ends
+                                 # blocked (circuit open, 401/403) moves its failures to the next.
+                                 # A disabled or credential-less member is skipped.
 workers = 2
-min_interval_s = 1.05            # Cloudflare allows ~60 requests per rolling minute (measured
-                                 # 2026-10-03: 1/s for 60 s all 200; 1.2/s -> 429 "error code: 1015"
-                                 # at request 69, Retry-After ~47-60 s). 1.05 s = ~57/min, ~75 min
-                                 # for 4.2k underlyings.
-max_interval_s = 5.0             # back-off ceiling (12/min)
 priority_symbols = [             # fetched first (with S&P 500 members), in this order
   "SPY", "QQQ", "IWM", "DIA", "TLT", "GLD", "SLV", "USO", "HYG", "LQD", "EEM", "EFA",
   "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
   "SMH", "XBI", "KRE", "XOP", "GDX", "ARKK", "UVXY", "VXX", "SVXY", "VIXY",
 ]
+
+[schwab]                         # Schwab Market Data /marketdata/v1/chains: one call per underlying
+enabled = false                  # off until the owner has a Schwab developer app and has consented
+min_interval_s = 0.55            # the 120 requests a minute is third-party-reported, NOT confirmed
+                                 # (owner to confirm); 0.55 s = ~109/min stays under it. A refresh
+                                 # token expires every 7 days: the owner re-consents weekly.
+max_interval_s = 5.0
+
+[cboe]                           # option chains (delayed feed), one request per underlying; behind
+                                 # Cloudflare, which 403s the nightly since 2026-11-19: not evaded
+enabled = true
+min_interval_s = 1.05            # Cloudflare allows ~60 requests per rolling minute (measured
+                                 # 2026-10-03: 1/s for 60 s all 200; 1.2/s -> 429 "error code: 1015"
+                                 # at request 69, Retry-After ~47-60 s). 1.05 s = ~57/min, ~75 min
+                                 # for 4.2k underlyings.
+max_interval_s = 5.0             # back-off ceiling (12/min)
 
 [nasdaq_trader]                  # universe: symbol directory + listed options
 enabled = true

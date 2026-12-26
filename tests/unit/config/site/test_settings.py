@@ -45,7 +45,8 @@ def test_the_committed_site_files_load() -> None:
     )  # explicit: not replayable on the free tier
     cboe = sources.vendor("cboe")
     assert (cboe.min_interval_s, cboe.max_interval_s, cboe.start_interval_s) == (1.05, 5.0, None)
-    assert sources.cboe_workers == 2 and sources.cboe_priority_symbols[:2] == ("SPY", "QQQ")
+    assert sources.chain_order == ("schwab", "cboe") and not sources.vendor("schwab").enabled
+    assert sources.chain_workers == 2 and sources.chain_priority_symbols[:2] == ("SPY", "QQQ")
     assert (sources.descriptions_per_night, sources.descriptions_refresh_days) == (100, 365)
     assert sources.sec_fund_quarters == 6
     assert sources.sec_statements_priority_min_adv_usd == 10_000_000.0
@@ -75,7 +76,7 @@ def test_missing_files_fall_back_to_defaults() -> None:
         ({"massive": {"min_interval_s": -1}}, r"expected a number >= 0, got -1"),
         ({"massive": {"corporate_actions_window": [1]}}, "a list of 2 integers"),
         ({"cboe": {"enabled": "yes"}}, r"\[cboe\] enabled: expected true or false"),
-        ({"cboe": {"workers": 0}}, r"workers: expected an integer >= 1"),
+        ({"chains": {"workers": 0}}, r"workers: expected an integer >= 1"),
         (
             {"massive": {"descriptions_per_night": -1}},
             r"descriptions_per_night: expected an integer",
@@ -88,7 +89,7 @@ def test_missing_files_fall_back_to_defaults() -> None:
         ({"sec_edgar": {"fund_quarters": -2}}, r"fund_quarters: expected an integer >= 0"),
         ({"sec_edgar": {"raw_retention_days": 0}}, r"\[sec_edgar\] raw_retention_days: expected"),
         ({"sec_edgar": {"raw_retention_days": 1.5}}, r"raw_retention_days: expected an integer"),
-        ({"cboe": {"workers": True}}, r"workers: expected an integer"),
+        ({"chains": {"workers": True}}, r"workers: expected an integer"),
         ({"http": {"limits_dir": ""}}, "limits_dir: expected a non-empty string"),
         ({"http": 3}, "unknown keys"),
         ({"quality": {"max_chain_fetch_failures": 1.5}}, "a fraction between 0 and 1"),
@@ -108,7 +109,8 @@ def test_missing_files_fall_back_to_defaults() -> None:
             r"start_interval_s: expected between",
         ),
         ({"cboe": {"max_interval_s": -1}}, r"max_interval_s: expected a number >= 0"),
-        ({"cboe": {"priority_symbols": "SPY"}}, r"priority_symbols"),
+        ({"chains": {"priority_symbols": "SPY"}}, r"priority_symbols"),
+        ({"chains": {"order": "schwab"}}, r"order"),
         ({"http": {"backoff_factor": 0.5}}, r"\[http\] backoff_factor: expected a number >= 1"),
         ({"http": {"speedup_factor": 0.9}}, r"speedup_factor: expected a number >= 1"),
         ({"http": {"speedup_after": 0}}, r"speedup_after: expected an integer >= 1"),
@@ -502,13 +504,14 @@ def test_pacing_settings_are_typed() -> None:
     cboe_doc = {"min_interval_s": 1, "max_interval_s": 4, "start_interval_s": 2}
     doc = {
         "http": {"backoff_factor": 2, "speedup_after": 10, "max_error_rate": 0.2},
-        "cboe": {**cboe_doc, "priority_symbols": ["spy", "QQQ"]},
+        "cboe": cboe_doc,
+        "chains": {"priority_symbols": ["spy", "QQQ"], "order": ["schwab", "cboe"]},
         "massive": {},
     }
     s = SourcesSettings.from_document(doc)
     cboe = s.vendor("cboe")
     assert (cboe.min_interval_s, cboe.max_interval_s, cboe.start_interval_s) == (1.0, 4.0, 2.0)
-    assert s.cboe_priority_symbols == ("SPY", "QQQ")
+    assert s.chain_priority_symbols == ("SPY", "QQQ") and s.chain_order == ("schwab", "cboe")
     assert (s.http_backoff_factor, s.http_speedup_after, s.http_max_error_rate) == (2.0, 10, 0.2)
     assert s.vendor("massive").max_interval_s is None  # the registry's default ceiling
 

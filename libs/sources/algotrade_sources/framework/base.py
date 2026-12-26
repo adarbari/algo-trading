@@ -17,7 +17,7 @@ fan-out, raw storage, stamping the point-in-time columns, staging, publishing an
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
@@ -50,6 +50,28 @@ class Normalized:
     # Intermediate frames a job composes into storage tables (e.g. listings + option
     # underlyings + index members -> instruments/reference). Not stored as-is.
     parsed: Mapping[str, pd.DataFrame] = field(default_factory=dict)
+
+
+UNDERLYINGS_TABLE = "chains/underlying_quotes"
+OPTIONS_TABLE = "chains/option_quotes"
+
+
+@dataclass(frozen=True)
+class ParsedChain:
+    """One option chain in the shape every chain source normalises to (Cboe, Schwab)."""
+
+    session_date: date
+    snapshot_ts: datetime
+    underlying: pd.DataFrame  # one row, chains/underlying_quotes columns (minus common)
+    options: pd.DataFrame  # chains/option_quotes columns (minus common)
+    nonstandard_series: int
+
+    def normalized(self) -> Normalized:
+        return Normalized(
+            session_date=self.session_date,
+            tables={UNDERLYINGS_TABLE: self.underlying, OPTIONS_TABLE: self.options},
+            notes={"nonstandard_series": self.nonstandard_series},
+        )
 
 
 @runtime_checkable
@@ -141,6 +163,22 @@ class SessionUnavailableError(ConnectionError):
 class TransientFetchError(RuntimeError):
     """The vendor did not answer this request (a timeout, a pacing or connectivity error):
     NOT "no data". Retrying later may succeed; a task never records it as an empty answer."""
+
+
+class CircuitOpenError(RuntimeError):
+    """The vendor failed too many requests in a row this run; remaining items fail fast
+    (raised by ``http.CircuitBreaker``; here so a task-facing module can name it)."""
+
+
+class UnclassifiedError(RuntimeError):
+    """An answer that is neither a success nor a refusal the vendor documents (an outage, a bad
+    request): the endpoint's access is unknown, not denied (raised by ``access.classify``)."""
+
+
+class SourceDeniedError(RuntimeError):
+    """The vendor refused this account or token (401 / 403, a rejected refresh token): NOT "no
+    data" and not worth retrying. A source raises it, never returns ``None`` (fail closed: a
+    ``None`` would be stored as ``NO_CHAIN``); a ``FailoverSource`` moves to the next member."""
 
 
 @runtime_checkable

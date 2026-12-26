@@ -143,7 +143,6 @@ VENDOR_KEYS = (
 FIXED_PACE = ("ibkr",)
 ADAPTIVE_KEYS = ("max_interval_s", "start_interval_s")
 VENDOR_EXTRAS = {
-    "cboe": ("workers", "priority_symbols"),
     "nasdaq_earnings": ("days", "lookback_days"),
     "massive": ("corporate_actions_window", "descriptions_per_night", "descriptions_refresh_days"),
     "sec_edgar": (
@@ -182,7 +181,7 @@ VENDOR_EXTRAS = {
 }
 # Vendors that stay off unless their section says ``enabled = true`` (a missing section or key
 # means disabled): IBKR needs the owner's gateway, set up read-only (ADR 0026).
-OFF_BY_DEFAULT = ("ibkr",)
+OFF_BY_DEFAULT = ("ibkr", "schwab")
 
 
 class SiteDocuments(Protocol):
@@ -224,8 +223,11 @@ class SourcesSettings:
     staging_retention_days: int = 14
     live_retention_days: int = 7  # live/option_quotes partitions older than this are purged
     vendors: Mapping[str, VendorSettings] = field(default_factory=dict)  # by section name
-    cboe_workers: int = 4
-    cboe_priority_symbols: tuple[str, ...] = ()  # fetched first (with S&P 500 members)
+    chain_order: tuple[str, ...] = (
+        "cboe",
+    )  # [chains] order: the failover of chain sources (ADR 0090)
+    chain_workers: int = 4  # [chains] workers
+    chain_priority_symbols: tuple[str, ...] = ()  # [chains] priority_symbols: fetched first
     earnings_days: int = 60
     earnings_lookback_days: int = 7
     actions_window: tuple[int, int] = (-7, 30)
@@ -343,8 +345,9 @@ class SourcesSettings:
         vendors = {
             name: root.table(name, [*_vendor_keys(name), *VENDOR_EXTRAS.get(name, ())])
             for name in sections
-            if name not in ("http", "quality")
+            if name not in ("http", "quality", "chains")
         }
+        chains = root.table("chains", ["order", "workers", "priority_symbols"])
         fmp, hub = _extra(vendors, "fmp"), _extra(vendors, "finnhub")
         window = vendors.get("massive", Table(None, f"{where} [massive]")).integers(
             "corporate_actions_window", d.actions_window, length=2
@@ -361,10 +364,9 @@ class SourcesSettings:
                     for name, t in vendors.items()
                 }
             ),
-            cboe_workers=_extra(vendors, "cboe").integer("workers", d.cboe_workers, 1),
-            cboe_priority_symbols=tuple(
-                s.upper() for s in _extra(vendors, "cboe").strings("priority_symbols", ())
-            ),
+            chain_order=tuple(chains.strings("order", d.chain_order)),
+            chain_workers=chains.integer("workers", d.chain_workers, 1),
+            chain_priority_symbols=tuple(s.upper() for s in chains.strings("priority_symbols", ())),
             earnings_days=_extra(vendors, "nasdaq_earnings").integer("days", d.earnings_days, 1),
             earnings_lookback_days=_extra(vendors, "nasdaq_earnings").integer(
                 "lookback_days", d.earnings_lookback_days, 0

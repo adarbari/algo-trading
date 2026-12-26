@@ -17,6 +17,7 @@ from algotrade.config.site.settings import SourcesSettings
 from algotrade.core.model.errors import ConfigurationError
 from algotrade_sources.framework import registry
 from algotrade_sources.framework.base import FetchRequest
+from algotrade_sources.framework.failover import FailoverSource
 from algotrade_sources.framework.http import Http
 from algotrade_sources.framework.registry import (
     RAW_SECTIONS,
@@ -57,10 +58,10 @@ def settings(doc: dict[str, object] | None = None) -> SourcesSettings:
 
 def test_every_source_is_built_when_configured(tmp_path: Path) -> None:
     built = build_sources(settings(), ENV.get, limits_dir=tmp_path)
-    assert set(built.sources) == set(SOURCES)
+    assert set(built.sources) == set(SOURCES) - {"schwab"}
     # IBKR is enabled on site (owner runs IB Gateway); CI has no gateway env, so it is skipped
     # with the reason that tells the owner what to set.
-    assert set(built.skipped) == {"ibkr"}
+    assert set(built.skipped) == {"ibkr", "schwab"}  # both off until the owner sets them up
     assert "ALGOTRADE_IBKR_HOST" in built.skipped["ibkr"] or "disabled" in built.skipped["ibkr"]
     assert list(tmp_path.iterdir()) == []  # limiter files appear on first request only
 
@@ -76,6 +77,49 @@ def test_disabled_sections_and_missing_credentials_are_skipped_with_a_reason(
     assert "nasdaq_trader" in built.sources and "cboe" not in built.sources
     with pytest.raises(KeyError):
         build_sources(settings(), ENV.get, ["nope"], tmp_path)
+
+
+SCHWAB_ENV = {
+    "ALGOTRADE_SCHWAB_APP_KEY": "k",
+    "ALGOTRADE_SCHWAB_APP_SECRET": "s",
+    "ALGOTRADE_SCHWAB_REFRESH_TOKEN": "r",
+}
+
+
+def test_chains_with_schwab_disabled_is_cboe_alone_as_today(tmp_path: Path) -> None:
+    built = build_sources(settings(), ENV.get, ["chains"], limits_dir=tmp_path)
+    chains = built.sources["chains"]
+    assert isinstance(chains, FailoverSource) and chains.name == "cboe_delayed"
+    assert set(built.sources) == {"chains"}  # the members are not offered on their own
+    assert "schwab" not in built.skipped  # its reason is the group's, not a task's
+
+
+def test_chains_failover_follows_the_configured_order(tmp_path: Path) -> None:
+    doc = {**SITE_SOURCES, "schwab": {"enabled": True, "min_interval_s": 0.55}}
+    built = build_sources(settings(doc), {**ENV, **SCHWAB_ENV}.get, ["chains"], tmp_path)
+    chains = built.sources["chains"]
+    assert isinstance(chains, FailoverSource) and chains.name == "schwab_chains"
+    flipped = {**doc, "chains": {**SITE_SOURCES["chains"], "order": ["cboe", "schwab"]}}
+    again = build_sources(settings(flipped), {**ENV, **SCHWAB_ENV}.get, ["chains"], tmp_path)
+    assert again.sources["chains"].name == "cboe_delayed"  # type: ignore[attr-defined]
+    assert {"schwab", "cboe"} <= set(built.limiters)  # each member keeps its own limiter key
+
+
+def test_schwab_needs_all_three_credentials_and_unavailable_chains_say_why(
+    tmp_path: Path,
+) -> None:
+    doc = {**SITE_SOURCES, "schwab": {"enabled": True}, "cboe": {"enabled": False}}
+    partial_env = {k: v for k, v in SCHWAB_ENV.items() if "SECRET" not in k}
+    built = build_sources(settings(doc), partial_env.get, ["chains"], tmp_path)
+    assert "chains" not in built.sources
+    assert "ALGOTRADE_SCHWAB_APP_SECRET is not set" in built.skipped["chains"]
+    assert "[cboe] is disabled" in built.skipped["chains"]
+
+
+def test_an_unknown_chain_member_is_a_configuration_error(tmp_path: Path) -> None:
+    doc = {**SITE_SOURCES, "chains": {**SITE_SOURCES["chains"], "order": ["nope"]}}
+    with pytest.raises(ConfigurationError, match="unknown source"):
+        build_sources(settings(doc), ENV.get, ["chains"], tmp_path)
 
 
 def test_fred_needs_its_key_and_sends_it_only_as_a_query_parameter(
@@ -303,7 +347,7 @@ def test_each_key_gets_adaptive_pacing_from_its_section_and_http(tmp_path: Path)
     assert (cboe.min_interval_s, cboe.ceiling, cboe.start) == (1.05, 5.0, 1.05)
     assert (cboe.backoff_factor, cboe.error_window, cboe.speedup_after) == (1.5, 50, 100)
     assert (massive.min_interval_s, massive.ceiling) == (12.5, 50.0)  # default: 4 x floor
-    assert set(built.limiters) == {spec.limiter for spec in SOURCES.values()}  # ibkr: off
+    assert set(built.limiters) == {s.limiter for s in SOURCES.values() if s.name != "schwab"}
     bad = {**SITE_SOURCES, "massive": {"max_interval_s": 1.0}}  # below the default floor
     with pytest.raises(ConfigurationError, match=r"\[massive\]: max_interval_s 1.0 is below"):
         build_sources(settings(bad), ENV.get, ["massive_bars"], tmp_path)

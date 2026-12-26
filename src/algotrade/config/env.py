@@ -54,6 +54,11 @@ TIINGO_API_KEY = "ALGOTRADE_TIINGO_API_KEY"
 # Finnhub (a header); no key: that vendor's sources are skipped and `analyst-probe` with them.
 FMP_API_KEY = "ALGOTRADE_FMP_API_KEY"
 FINNHUB_API_KEY = "ALGOTRADE_FINNHUB_API_KEY"
+# Schwab Market Data option chains (ADR 0090): the owner's own developer app; optional, off by
+# default (`[schwab] enabled` in sources.toml). The refresh token expires every 7 days: re-consent.
+SCHWAB_APP_KEY = "ALGOTRADE_SCHWAB_APP_KEY"
+SCHWAB_APP_SECRET = "ALGOTRADE_SCHWAB_APP_SECRET"
+SCHWAB_REFRESH_TOKEN = "ALGOTRADE_SCHWAB_REFRESH_TOKEN"
 # The text model behind natural-language screener drafts (ADR 0041): optional (a local server
 # needs none); the provider is `config/site/llm.toml`, never the environment.
 LLM_API_KEY = "ALGOTRADE_LLM_API_KEY"  # the single-provider (legacy) form of llm.toml only
