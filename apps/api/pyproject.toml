@@ -14,7 +14,7 @@ dependencies = [
     "fastapi>=0.168.4",
     "pydantic>=2.14.2",
     "pyjwt[crypto]>=2.15.1",
-    "strawberry-graphql[fastapi]>=0.341.3",
+    "strawberry-graphql[fastapi]>=0.350.3",
     "uvicorn>=0.30",
 ]
 
